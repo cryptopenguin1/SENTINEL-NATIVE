@@ -1,0 +1,62 @@
+name: SM-T290 ARM64 kernel build
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu bc bison flex libssl-dev libelf-dev dwarves cpio rsync device-tree-compiler
+      - name: Fetch pinned sources
+        run: |
+          set -euxo pipefail
+          git init linux
+          git -C linux fetch --depth=1 https://github.com/yarons/linux_msm89x7.git bfc65082a3642a2f1448e942e573fea4f51518d9
+          git -C linux checkout --detach FETCH_HEAD
+          git init reference
+          git -C reference fetch --depth=1 https://github.com/Kerem4838/debian-on-gtowifi.git 9464a8f73de62c40360b8f5e05e661a042cd433b
+          git -C reference checkout --detach FETCH_HEAD
+      - name: Adapt reference configuration
+        run: |
+          set -euxo pipefail
+          cp reference/kernel/configs/gtowifi_debian.config linux/arch/arm64/configs/gtowifi_sentinel.config
+          sed -i 's/CONFIG_DRM_PANEL_SAMSUNG_GTOWIFI_JD9367_TXD=y/CONFIG_DRM_PANEL_SAMSUNG_GTOWIFI_ILI9881C_LD=y/;s/CONFIG_LOCALVERSION="-gtowifi"/CONFIG_LOCALVERSION="-sentinel"/' linux/arch/arm64/configs/gtowifi_sentinel.config
+          git -C linux apply --check "$PWD/reference/kernel/patches/0002-arm64-dts-qcom-sdm429-samsung-gtowifi-jd9367-ramoops-venus.patch"
+          git -C linux apply "$PWD/reference/kernel/patches/0002-arm64-dts-qcom-sdm429-samsung-gtowifi-jd9367-ramoops-venus.patch"
+          sed -i 's/samsung,gtowifi-jd9367-txd/samsung,gtowifi-ili9881c-ld/' linux/arch/arm64/boot/dts/qcom/sdm429-samsung-gtowifi.dts
+          git -C linux apply --check "$PWD/reference/kernel/patches/0003-PM-QoS-gtowifi-hold-2000us-runtime-cpu-latency.patch"
+          git -C linux apply "$PWD/reference/kernel/patches/0003-PM-QoS-gtowifi-hold-2000us-runtime-cpu-latency.patch"
+          make -C linux O="$PWD/out" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- msm8916_defconfig pmos.config gtowifi_sentinel.config
+          grep -Fx 'CONFIG_DRM_PANEL_SAMSUNG_GTOWIFI_ILI9881C_LD=y' out/.config
+          grep -Fx 'CONFIG_EXT4_FS=y' out/.config
+      - name: Build kernel and modules
+        run: |
+          set -euxo pipefail
+          make -C linux O="$PWD/out" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j2 Image Image.gz qcom/sdm429-samsung-gtowifi.dtb modules
+          make -C linux O="$PWD/out" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- INSTALL_MOD_PATH="$PWD/stage" INSTALL_MOD_STRIP=1 modules_install
+      - name: Verify and package
+        run: |
+          set -euxo pipefail
+          mkdir -p dist
+          cp out/arch/arm64/boot/{Image,Image.gz} dist/
+          cp out/arch/arm64/boot/dts/qcom/sdm429-samsung-gtowifi.dtb dist/
+          dtc -I dtb -O dts dist/sdm429-samsung-gtowifi.dtb > dist/device-tree.dts
+          grep -F 'samsung,gtowifi-ili9881c-ld' dist/device-tree.dts
+          cp out/.config dist/kernel.config
+          git -C linux rev-parse HEAD > dist/kernel-commit.txt
+          git -C reference rev-parse HEAD > dist/reference-commit.txt
+          git -C linux diff > dist/kernel-changes.patch
+          cp linux/arch/arm64/configs/gtowifi_sentinel.config dist/
+          tar -C stage -czf dist/modules.tar.gz lib/modules
+          (cd dist && sha256sum * > SHA256SUMS)
+      - name: Upload experimental build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sm-t290-ili9881c-experimental
+          path: dist/
+          retention-days: 7
