@@ -1,0 +1,35 @@
+name: SM-T290 kernel preflight
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Fetch pinned sources
+        run: |
+          set -euxo pipefail
+          git init linux
+          git -C linux fetch --depth=1 https://github.com/yarons/linux_msm89x7.git bfc65082a3642a2f1448e942e573fea4f51518d9
+          git -C linux checkout --detach FETCH_HEAD
+          git init reference
+          git -C reference fetch --depth=1 https://github.com/Kerem4838/debian-on-gtowifi.git 9464a8f73de62c40360b8f5e05e661a042cd433b
+          git -C reference checkout --detach FETCH_HEAD
+      - name: Inspect panel support
+        run: |
+          set -euxo pipefail
+          mkdir -p report
+          git -C linux rev-parse HEAD | tee report/kernel-commit.txt
+          git -C reference rev-parse HEAD | tee report/reference-commit.txt
+          git -C linux grep -inE 'GTOWIFI_ILI9881C_LD|gtowifi-ili9881c-ld' -- drivers/gpu/drm/panel arch/arm64/boot/dts | tee report/panel.txt
+          cp linux/arch/arm64/boot/dts/qcom/sdm429-samsung-gtowifi.dts report/
+          cp reference/scripts/build-kernel.sh report/
+          cp reference/kernel/configs/gtowifi_debian.config report/
+      - name: Upload inspection report
+        uses: actions/upload-artifact@v4
+        with:
+          name: sm-t290-preflight
+          path: report/
+          retention-days: 7
