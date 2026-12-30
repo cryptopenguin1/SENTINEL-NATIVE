@@ -1,0 +1,61 @@
+name: ADB compatible ARM64 build
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/adb-compatible-build.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Build baseline and secure daemon
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          docker run --rm -v "$PWD/output:/output" debian:trixie bash -euxo pipefail -c '
+            export DEBIAN_FRONTEND=noninteractive
+            printf "deb-src http://deb.debian.org/debian trixie main\n" > /etc/apt/sources.list.d/source.list
+            apt-get update
+            apt-get install -y --no-install-recommends dpkg-dev build-essential fakeroot ca-certificates python3
+            apt-get build-dep -y android-platform-tools
+            clang++ --version
+            ldd --version
+            mkdir /tmp/source
+            cd /tmp/source
+            apt-get source android-platform-tools=34.0.5-12
+            cd android-platform-tools-*/
+            dpkg-buildpackage -b -us -uc -j2
+            mkdir -p /output/baseline /output/secure
+            cp ../adbd_*_arm64.deb /output/baseline/
+            python3 - <<"PY"
+          from pathlib import Path
+          p = Path("packages/modules/adb/daemon/main.cpp")
+          s = p.read_text()
+          old = "#else\n    auth_required = false;\n#endif"
+          assert s.count(old) == 1
+          s = s.replace(old, "#else\n    auth_required = true;\n#endif")
+          start = s.index("    // If one of these properties is set, also listen on that port.")
+          end = s.index("    LOG(INFO) << \"adbd started\";", start)
+          s = s[:start] + """    if (!is_usb) {
+                  LOG(ERROR) << "SENTINEL: USB FunctionFS required";
+                  return 1;
+              }
+
+          """ + s[end:]
+          p.write_text(s)
+          PY
+            cp packages/modules/adb/daemon/main.cpp /output/secure/main.cpp
+            dpkg-buildpackage -b -us -uc -j2
+            cp ../adbd_*_arm64.deb /output/secure/
+            dpkg-deb -I /output/secure/*.deb > /output/secure/package-info.txt
+            cd /output
+            sha256sum baseline/*.deb secure/*.deb secure/main.cpp > SHA256SUMS
+          ' 2>&1 | tee output/build.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: adb-compatible-arm64
+          path: output/
