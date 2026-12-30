@@ -1,0 +1,38 @@
+name: Native ADB source security audit
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/adb-source-audit.yml'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Retrieve and inspect package source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p report
+          docker run --rm kalilinux/kali-rolling:latest bash -euxo pipefail -c '
+            printf "deb-src http://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware\n" > /etc/apt/sources.list.d/sentinel-source.list
+            apt-get update >&2
+            apt-get install -y --no-install-recommends dpkg-dev ca-certificates xz-utils >&2
+            mkdir /tmp/source
+            cd /tmp/source
+            apt-get source android-platform-tools=34.0.5-13 >&2
+            cd android-platform-tools-*/
+            echo "=== Debian patches ==="
+            cat debian/patches/series
+            grep -RInE "auth_required|ro.adb.secure|ALLOW_ADBD_NO_AUTH|service.adb.tcp.port|persist.adb.tcp.port|DEFAULT_ADB_LOCAL_TRANSPORT_PORT|vsock:" debian/patches packages/modules/adb 2>/dev/null || true
+            echo "=== Build rules ==="
+            cat debian/rules
+            echo "=== Daemon entry points ==="
+            find . -path "*/daemon/main.cpp" -o -path "*/daemon/auth.cpp" | while read -r f; do echo "=== $f ==="; cat "$f"; done
+          ' | tee report/source-audit.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-adb-source-audit
+          path: report/
