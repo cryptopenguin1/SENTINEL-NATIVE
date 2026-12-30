@@ -1,0 +1,58 @@
+name: SENTINEL Secure ADB build retry
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/adb-secure-build-v2.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Build patched ARM64 package
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          docker run --rm -v "$PWD/output:/output" kalilinux/kali-rolling:latest bash -euxo pipefail -c '
+            export DEBIAN_FRONTEND=noninteractive
+            printf "deb-src http://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware\n" > /etc/apt/sources.list.d/sentinel-source.list
+            apt-get update
+            apt-get install -y --no-install-recommends dpkg-dev python3 build-essential fakeroot
+            apt-get build-dep -y android-platform-tools
+            mkdir /tmp/source
+            cd /tmp/source
+            apt-get source android-platform-tools=34.0.5-13
+            cd android-platform-tools-*/
+            python3 - <<"PY"
+          from pathlib import Path
+          p = Path("packages/modules/adb/daemon/main.cpp")
+          s = p.read_text()
+          old = "#else\n    auth_required = false;\n#endif"
+          assert s.count(old) == 1
+          s = s.replace(old, "#else\n    auth_required = true;\n#endif")
+          start = s.index("    // If one of these properties is set, also listen on that port.")
+          end = s.index("    LOG(INFO) << \"adbd started\";", start)
+          s = s[:start] + """    if (!is_usb) {
+                  LOG(ERROR) << "SENTINEL: USB FunctionFS required";
+                  return 1;
+              }
+
+          """ + s[end:]
+          p.write_text(s)
+          h = Path("system/libbase/hex.cpp")
+          h.write_text("#include <stdint.h>\n" + h.read_text())
+          PY
+            cp packages/modules/adb/daemon/main.cpp /output/main.cpp
+            cp system/libbase/hex.cpp /output/hex.cpp
+            dpkg-buildpackage -b -us -uc -j2
+            cp ../adbd_*_arm64.deb /output/
+            cd /output
+            sha256sum *.deb main.cpp hex.cpp > SHA256SUMS
+          ' 2>&1 | tee output/build.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sentinel-secure-adb-arm64-retry
+          path: output/
