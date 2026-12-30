@@ -1,0 +1,48 @@
+name: Native ADB authentication test
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/adb-auth-test.yml'
+permissions:
+  contents: read
+jobs:
+  auth:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Test authorized and unauthorized clients
+        run: |
+          docker run --rm --network none kalilinux/kali-rolling:latest true
+          docker run --rm --cap-add SYS_ADMIN --cap-add NET_ADMIN --security-opt seccomp=unconfined kalilinux/kali-rolling:latest bash -euxo pipefail -c '
+            printf "#!/bin/sh\nexit 101\n" > /usr/sbin/policy-rc.d
+            chmod 755 /usr/sbin/policy-rc.d
+            apt-get update
+            apt-get install -y --no-install-recommends adbd=34.0.5-13 adb iproute2
+            mkdir -p /tmp/allowed /tmp/denied /data/misc/adb
+            adb keygen /tmp/allowed/adbkey
+            adb keygen /tmp/denied/adbkey
+            install -m 600 /tmp/allowed/adbkey.pub /adb_keys
+            install -m 600 /tmp/allowed/adbkey.pub /data/misc/adb/adb_keys
+            unshare -n bash -euxo pipefail -c "
+              ip link set lo up
+              /usr/sbin/adbd >/tmp/adbd.log 2>&1 &
+              daemon=\$!
+              trap \"kill \$daemon 2>/dev/null || true; cat /tmp/adbd.log\" EXIT
+              sleep 3
+              ss -lnt
+              export HOME=/tmp/denied ADB_VENDOR_KEYS=/tmp/denied/adbkey
+              mkdir -p \$HOME/.android
+              cp \$HOME/adbkey* \$HOME/.android/
+              adb start-server
+              adb connect 127.0.0.1:5555 || true
+              if timeout 8 adb -s 127.0.0.1:5555 shell id; then echo UNAUTHORIZED_ACCESS; exit 1; fi
+              adb kill-server
+              export HOME=/tmp/allowed ADB_VENDOR_KEYS=/tmp/allowed/adbkey
+              mkdir -p \$HOME/.android
+              cp \$HOME/adbkey* \$HOME/.android/
+              adb start-server
+              adb connect 127.0.0.1:5555
+              timeout 15 adb -s 127.0.0.1:5555 shell id
+              echo AUTH_TEST_PASS
+            "
+          '
