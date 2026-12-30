@@ -1,0 +1,58 @@
+name: Kali ARM64 RootFS Builder
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/rootfs-build.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - name: Prepare verified Kali container
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          docker pull kalilinux/kali-rolling:latest
+          docker image inspect kalilinux/kali-rolling:latest --format '{{index .RepoDigests 0}}' > base-image.txt
+          docker create --name sentinel-rootfs kalilinux/kali-rolling:latest sleep infinity
+          docker start sentinel-rootfs
+      - name: Install native connectivity packages
+        run: |
+          set -euxo pipefail
+          docker exec sentinel-rootfs sh -ec '
+            printf "#!/bin/sh\nexit 101\n" > /usr/sbin/policy-rc.d
+            chmod 755 /usr/sbin/policy-rc.d
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv dbus udev kmod sudo locales ca-certificates openssh-server network-manager wpasupplicant wireless-regdb iw rfkill iproute2 iputils-ping usbutils ethtool e2fsprogs zram-tools
+            dpkg --audit
+            apt-get check
+            apt-cache policy adbd android-tools-adbd adb
+            systemctl enable NetworkManager.service ssh.service
+            systemctl set-default multi-user.target
+            passwd -l root
+            rm -f /etc/ssh/ssh_host_* /usr/sbin/policy-rc.d
+            apt-get clean
+            rm -rf /var/lib/apt/lists/*
+          '
+      - name: Export and validate generic rootfs
+        run: |
+          set -euxo pipefail
+          mkdir -p output
+          docker exec sentinel-rootfs dpkg-query -W > output/packages.txt
+          cp base-image.txt output/
+          docker export sentinel-rootfs | gzip -1 > output/kali-arm64-rootfs.tar.gz
+          gzip -t output/kali-arm64-rootfs.tar.gz
+          tar -tzf output/kali-arm64-rootfs.tar.gz > /tmp/rootfs-files.txt
+          grep -E '^usr/lib/systemd/systemd$' /tmp/rootfs-files.txt
+          grep -E '^usr/sbin/sshd$' /tmp/rootfs-files.txt
+          cd output
+          sha256sum kali-arm64-rootfs.tar.gz packages.txt base-image.txt > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kali-arm64-connectivity-rootfs
+          path: output/
+          retention-days: 7
+          compression-level: 0
