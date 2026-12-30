@@ -1,0 +1,37 @@
+name: Native ADB preflight
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/adb-preflight.yml'
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Inspect Kali ARM64 packages
+        run: |
+          mkdir -p report
+          docker run --rm kalilinux/kali-rolling:latest sh -ec '
+            apt-get update >&2
+            dpkg --print-architecture
+            apt-cache search "adbd|android-tools|android-platform-tools"
+            apt-cache policy adbd android-tools-adbd adb
+            for p in adbd android-tools-adbd adb; do
+              apt-cache show "$p" 2>/dev/null || true
+            done
+            mkdir -p /tmp/inspect
+            cd /tmp/inspect
+            for p in adbd android-tools-adbd adb; do
+              if apt-get download "$p" >&2; then
+                for f in ./*.deb; do dpkg-deb -c "$f"; done
+                rm -f ./*.deb
+              fi
+            done
+          ' | tee report/packages.txt
+      - name: Upload evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-adb-preflight
+          path: report/
