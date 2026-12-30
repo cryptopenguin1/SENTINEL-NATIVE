@@ -1,0 +1,45 @@
+name: SENTINEL ADB toolchain audit
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/adb-toolchain-audit.yml'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Inspect toolchain and build unmodified source
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          docker run --rm -v "$PWD/output:/output" kalilinux/kali-rolling:latest bash -euxo pipefail -c '
+            export DEBIAN_FRONTEND=noninteractive
+            printf "deb-src http://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware\n" > /etc/apt/sources.list.d/sentinel-source.list
+            apt-get update
+            apt-get install -y --no-install-recommends dpkg-dev python3 build-essential fakeroot
+            apt-get build-dep -y android-platform-tools
+            clang++ --version
+            gcc --version
+            ldd --version
+            apt-cache policy clang gcc libc6 libc6-dev android-platform-tools adbd
+            dpkg-query -W > /output/packages.txt
+            mkdir /tmp/source
+            cd /tmp/source
+            apt-get source android-platform-tools=34.0.5-13
+            cd android-platform-tools-*/
+            cat debian/control debian/rules debian/system/libbase.mk
+            cat system/libbase/posix_strerror_r.cpp
+            head -100 debian/changelog
+            find debian -iname "*adb*" -o -iname "*clang*"
+            grep -nE "clang|CXXFLAGS|CPPFLAGS|libbase|adbd" debian/rules
+            tar -czf /output/packaging.tar.gz debian system/libbase/posix_strerror_r.cpp
+            dpkg-buildpackage -b -us -uc -j2
+          ' 2>&1 | tee output/audit.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: adb-toolchain-audit
+          path: output/
