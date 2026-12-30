@@ -1,0 +1,33 @@
+name: Native ADB integration inspection
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/adb-inspect.yml'
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Inspect installed daemon without starting services
+        run: |
+          mkdir -p report
+          docker run --rm kalilinux/kali-rolling:latest sh -ec '
+            printf "#!/bin/sh\nexit 101\n" > /usr/sbin/policy-rc.d
+            chmod 755 /usr/sbin/policy-rc.d
+            apt-get update >&2
+            apt-get install -y --no-install-recommends adbd=34.0.5-13 binutils >&2
+            dpkg --audit
+            apt-get check >&2
+            for f in /usr/share/doc/adbd/README.adbd /usr/lib/systemd/system/adbd.service /usr/lib/android-sdk/platform-tools/adbd-usb-gadget /usr/lib/modules-load.d/adbd.conf; do
+              echo "===== $f ====="
+              cat "$f"
+            done
+            ldd /usr/sbin/adbd
+            strings /usr/sbin/adbd | grep -Ei "auth|adb_keys|secure|functionfs|tcp.port|ADB_.*KEY" || true
+          ' | tee report/inspection.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-adb-inspection
+          path: report/
